@@ -13,6 +13,16 @@ from schematic import generate_jtype_survey, minimum_curvature_survey, validate_
 
 BASE_DIR = Path(__file__).resolve().parent
 LOGO_PATH = BASE_DIR / "RIGSIS Logo.png"
+# resvg resolves the schematic's Arial/Helvetica/sans-serif stack to the family
+# name "Liberation Sans". Streamlit Community Cloud has neither Arial nor that
+# family, so it draws the geometry and drops every glyph. These files are
+# loaded explicitly for the server-side PNG. The browser preview still uses
+# the viewer's own fonts.
+SCHEMATIC_FONT_FILES = [
+    BASE_DIR / "fonts" / "LiberationSans-Regular.ttf",
+    BASE_DIR / "fonts" / "LiberationSans-Bold.ttf",
+]
+SCHEMATIC_FONT_FAMILY = "Liberation Sans"
 
 
 def clean_svg_for_export(svg: str) -> str:
@@ -108,9 +118,32 @@ def _match_catalog(od, weight):
         candidates.append((score, label))
     return min(candidates)[1] if candidates else list(CASING_DATABASE)[0]
 
+def render_schematic_png(svg: str) -> bytes:
+    """Rasterize a schematic SVG to PNG with a font resvg can resolve.
+
+    The drawing asks for Arial, then Helvetica, then the generic sans-serif
+    family. resvg maps that generic family to Liberation Sans and emits no
+    glyphs when the family is missing, which is what leaves the title bar,
+    depth numbers, callouts and legends blank on Streamlit Community Cloud.
+    """
+    import resvg_py
+    font_files = [str(path) for path in SCHEMATIC_FONT_FILES if path.is_file()]
+    if len(font_files) != len(SCHEMATIC_FONT_FILES):
+        missing = [str(path) for path in SCHEMATIC_FONT_FILES if not path.is_file()]
+        raise FileNotFoundError("Schematic fonts missing: " + ", ".join(missing))
+    return resvg_py.svg_to_bytes(
+        svg_string=svg,
+        width=1400,
+        height=1370,
+        background="#ffffff",
+        font_files=font_files,
+        font_family=SCHEMATIC_FONT_FAMILY,
+        sans_serif_family=SCHEMATIC_FONT_FAMILY,
+    )
+
+
 def _validate_and_render_workbook(file_bytes):
     """Parse one worksheet per well using the Multiwell Excel Template v1 layout."""
-    import resvg_py
     from zipfile import ZIP_DEFLATED
     xl = pd.ExcelFile(BytesIO(file_bytes))
     output = BytesIO()
@@ -209,7 +242,7 @@ def _validate_and_render_workbook(file_bytes):
                     anns.extend([{'text':'KOP','depth_md':kop},{'text':f'EOB, Inc {inc:g}°, Azi {azi:g}°','depth_md':eob}])
                 svg=build_well_schematic_svg(td=td,trajectory_df=trajectory,sections=sections,annotations=anns,title=well_name)
                 export_svg = clean_svg_for_export(svg)
-                png=resvg_py.svg_to_bytes(svg_string=export_svg, width=1400, height=1370, background='#ffffff')
+                png=render_schematic_png(export_svg)
                 safe=re.sub(r'[^A-Za-z0-9_-]+','_',well_name).strip('_') or sheet
                 fname=f'{safe}_Well_Schematic.png'
                 zf.writestr(fname,png); png_count+=1
